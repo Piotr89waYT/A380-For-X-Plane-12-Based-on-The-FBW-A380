@@ -491,6 +491,39 @@ int main(int argc, char **argv) {
 }
 EOF
   run "the plugin load check did not compile" cc -arch arm64 -arch x86_64 -o "$WORK/loadcheck" "$WORK/loadcheck.c"
+  mac_load_diagnostics() {
+    # Into the log only: enough to tell a linker fault from a lipo fault without another round trip.
+    {
+      printf '\n==== load check diagnostics\n'
+      sw_vers
+      xcode-select -p
+      xcodebuild -version 2>&1 | head -2
+      pkgutil --pkg-info=com.apple.pkg.CLTools_Executables 2>&1 | grep -i version
+      ld -v 2>&1
+      rustc -vV
+      env | grep -E '^(RUSTFLAGS|CARGO_|CC=|CXX=|LD=|MACOSX_DEPLOYMENT_TARGET)' | grep -v '^CARGO_HOME='
+      for cfg in "$SRC/.cargo/config.toml" "$SRC/.cargo/config" "${CARGO_HOME:-$HOME/.cargo}/config.toml" "${CARGO_HOME:-$HOME/.cargo}/config" "$HOME/.cargo/config.toml" "$HOME/.cargo/config"; do
+        [ -f "$cfg" ] && { printf -- '--- %s\n' "$cfg"; cat "$cfg"; }
+      done
+      printf -- '--- lipo\n'
+      lipo -detailed_info "$BUILT_PLUGIN"
+      for half in "$CARGO_TARGET_DIR/$this_target/release/$LIB" "$CARGO_TARGET_DIR/$other_target/release/$LIB" "$BUILT_PLUGIN"; do
+        [ -f "$half" ] || continue
+        printf -- '--- %s\n' "$half"
+        ls -l "$half"
+        for a in arm64 x86_64; do
+          lipo "$half" -verify_arch "$a" 2> /dev/null || continue
+          printf '%s LC_SYMTAB:\n' "$a"
+          otool -arch "$a" -l "$half" | grep -A5 LC_SYMTAB
+          if arch -"$a" /usr/bin/true 2> /dev/null; then
+            printf '%s load: ' "$a"
+            arch -"$a" "$WORK/loadcheck" "$half" 2>&1 && echo ok
+          fi
+        done
+      done
+      printf '==== end of load check diagnostics\n'
+    } >> "$LOG" 2>&1
+  }
   for check_arch in arm64 x86_64; do
     lipo "$BUILT_PLUGIN" -verify_arch "$check_arch" 2> /dev/null || continue
     arch -"$check_arch" /usr/bin/true 2> /dev/null || continue  # this Mac cannot run that half (no Rosetta, or an Intel Mac)
@@ -500,6 +533,7 @@ EOF
     if [ "$load_status" = 1 ]; then
       say ""
       say "$load_error"
+      mac_load_diagnostics
       stop "macOS will not load the plugin that was just built ($check_arch half), so X-Plane would not either. Nothing was installed; your current plugin is untouched. Please send $LOG to the developers."
     fi
   done
