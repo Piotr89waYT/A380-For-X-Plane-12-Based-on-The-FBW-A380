@@ -474,6 +474,37 @@ else
   BUILT_PLUGIN="$CARGO_TARGET_DIR/release/$LIB"
 fi
 [ -f "$BUILT_PLUGIN" ] || stop "the plugin is missing after the build: $BUILT_PLUGIN"
+if [ "$OS" = mac ]; then
+  # Open the plugin with macOS's own loader, as X-Plane will: dyld rejects some files the linker
+  # wrote without complaint (one tester got "mis-aligned LINKEDIT string pool").
+  cat > "$WORK/loadcheck.c" <<'EOF'
+#include <dlfcn.h>
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+  if (argc < 2) return 1;
+  if (dlopen(argv[1], RTLD_LAZY | RTLD_LOCAL)) return 0;
+  const char *e = dlerror();
+  printf("%s\n", e ? e : "dlopen failed without a reason");
+  /* dyld checks the file before its libraries: a missing X-Plane library means the file itself passed */
+  return (e && (strstr(e, "Library not loaded") || strstr(e, "Symbol not found"))) ? 2 : 1;
+}
+EOF
+  run "the plugin load check did not compile" cc -arch arm64 -arch x86_64 -o "$WORK/loadcheck" "$WORK/loadcheck.c"
+  for check_arch in arm64 x86_64; do
+    lipo "$BUILT_PLUGIN" -verify_arch "$check_arch" 2> /dev/null || continue
+    arch -"$check_arch" /usr/bin/true 2> /dev/null || continue  # this Mac cannot run that half (no Rosetta, or an Intel Mac)
+    load_error="$(arch -"$check_arch" "$WORK/loadcheck" "$BUILT_PLUGIN" 2>&1)"
+    load_status=$?
+    printf 'load check %s: status %s %s\n' "$check_arch" "$load_status" "$load_error" >> "$LOG"
+    if [ "$load_status" = 1 ]; then
+      say ""
+      say "$load_error"
+      stop "macOS will not load the plugin that was just built ($check_arch half), so X-Plane would not either. Nothing was installed; your current plugin is untouched. Please send $LOG to the developers."
+    fi
+  done
+  say "      macOS accepts the plugin file."
+fi
 
 step "Building the screens..."
 INSTRUMENTS="$WORK/instruments"
