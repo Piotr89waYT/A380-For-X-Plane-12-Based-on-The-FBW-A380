@@ -524,19 +524,41 @@ EOF
       printf '==== end of load check diagnostics\n'
     } >> "$LOG" 2>&1
   }
-  for check_arch in arm64 x86_64; do
-    lipo "$BUILT_PLUGIN" -verify_arch "$check_arch" 2> /dev/null || continue
-    arch -"$check_arch" /usr/bin/true 2> /dev/null || continue  # this Mac cannot run that half (no Rosetta, or an Intel Mac)
-    load_error="$(arch -"$check_arch" "$WORK/loadcheck" "$BUILT_PLUGIN" 2>&1)"
-    load_status=$?
-    printf 'load check %s: status %s %s\n' "$check_arch" "$load_status" "$load_error" >> "$LOG"
-    if [ "$load_status" = 1 ]; then
+  load_check() {
+    # 0 when every half this Mac can run loads; 1 (with load_error and check_arch set) when macOS rejects one
+    for check_arch in arm64 x86_64; do
+      lipo "$BUILT_PLUGIN" -verify_arch "$check_arch" 2> /dev/null || continue
+      arch -"$check_arch" /usr/bin/true 2> /dev/null || continue  # this Mac cannot run that half (no Rosetta, or an Intel Mac)
+      load_error="$(arch -"$check_arch" "$WORK/loadcheck" "$BUILT_PLUGIN" 2>&1)"
+      load_status=$?
+      printf 'load check %s: status %s %s\n' "$check_arch" "$load_status" "$load_error" >> "$LOG"
+      [ "$load_status" = 1 ] && return 1
+    done
+    return 0
+  }
+  if ! load_check; then
+    # Apple's ld-27106 (Command Line Tools 27.2) can write the arm64 string table 4 bytes off 8-byte
+    # alignment, which macOS 27's loader refuses. strip rewrites that part of the file aligned; it
+    # only drops local symbols, never the exported X-Plane entry points.
+    say "      macOS rejected the plugin ($check_arch half). Repairing it..."
+    mac_load_diagnostics
+    for t in "$this_target" "$other_target"; do
+      [ "$t" = "$other_target" ] && [ "$BUILT_PLUGIN" != "$WORK/mac.xpl" ] && continue  # the second half did not build
+      run "the plugin could not be repaired" strip -x -o "$WORK/$t.dylib" "$CARGO_TARGET_DIR/$t/release/$LIB"
+    done
+    if [ "$BUILT_PLUGIN" = "$WORK/mac.xpl" ]; then
+      run "the repaired halves did not join" lipo -create "$WORK/$this_target.dylib" "$WORK/$other_target.dylib" -output "$WORK/mac.xpl"
+    else
+      BUILT_PLUGIN="$WORK/$this_target.dylib"
+    fi
+    if ! load_check; then
       say ""
       say "$load_error"
       mac_load_diagnostics
-      stop "macOS will not load the plugin that was just built ($check_arch half), so X-Plane would not either. Nothing was installed; your current plugin is untouched. Please send $LOG to the developers."
+      stop "macOS will not load the plugin that was just built ($check_arch half), even after repairing it, so X-Plane would not either. Nothing was installed; your current plugin is untouched. Please send $LOG to the developers."
     fi
-  done
+    say "      Repaired."
+  fi
   say "      macOS accepts the plugin file."
 fi
 
