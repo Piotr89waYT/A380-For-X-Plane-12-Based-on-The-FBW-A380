@@ -449,9 +449,9 @@ PLUGIN_DIR="$AIRCRAFT/plugins/fbw_a380_systems"
 BUILT_PLUGIN=""
 build_plugin() {
   if [ -n "$NATIVE_LIB" ]; then
-    (cd "$SRC" && A380_DISPLAYS_PREBUILT="$NATIVE_LIB" cargo build --release --features js,native-displays --lib "$@")
+    (cd "$SRC" && A380_DISPLAYS_PREBUILT="$NATIVE_LIB" cargo "${PLUGIN_CARGO:-build}" --release --features js,native-displays --lib "$@")
   else
-    (cd "$SRC" && cargo build --release --features js --lib "$@")
+    (cd "$SRC" && cargo "${PLUGIN_CARGO:-build}" --release --features js --lib "$@")
   fi
 }
 if [ "$OS" = mac ]; then
@@ -474,6 +474,94 @@ else
   BUILT_PLUGIN="$CARGO_TARGET_DIR/release/$LIB"
 fi
 [ -f "$BUILT_PLUGIN" ] || stop "the plugin is missing after the build: $BUILT_PLUGIN"
+if [ "$OS" = mac ]; then
+  # Open the plugin with macOS's own loader, as X-Plane will: dyld rejects some files the linker
+  # wrote without complaint (one tester got "mis-aligned LINKEDIT string pool").
+  cat > "$WORK/loadcheck.c" <<'EOF'
+#include <dlfcn.h>
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+  if (argc < 2) return 1;
+  if (dlopen(argv[1], RTLD_LAZY | RTLD_LOCAL)) return 0;
+  const char *e = dlerror();
+  printf("%s\n", e ? e : "dlopen failed without a reason");
+  /* dyld checks the file before its libraries: a missing X-Plane library means the file itself passed */
+  return (e && (strstr(e, "Library not loaded") || strstr(e, "Symbol not found"))) ? 2 : 1;
+}
+EOF
+  run "the plugin load check did not compile" cc -arch arm64 -arch x86_64 -o "$WORK/loadcheck" "$WORK/loadcheck.c"
+  mac_load_diagnostics() {
+    # Into the log only: enough to tell a linker fault from a lipo fault without another round trip.
+    {
+      printf '\n==== load check diagnostics\n'
+      sw_vers
+      xcode-select -p
+      xcodebuild -version 2>&1 | head -2
+      pkgutil --pkg-info=com.apple.pkg.CLTools_Executables 2>&1 | grep -i version
+      ld -v 2>&1
+      rustc -vV
+      env | grep -E '^(RUSTFLAGS|CARGO_|CC=|CXX=|LD=|MACOSX_DEPLOYMENT_TARGET)' | grep -v '^CARGO_HOME='
+      for cfg in "$SRC/.cargo/config.toml" "$SRC/.cargo/config" "${CARGO_HOME:-$HOME/.cargo}/config.toml" "${CARGO_HOME:-$HOME/.cargo}/config" "$HOME/.cargo/config.toml" "$HOME/.cargo/config"; do
+        [ -f "$cfg" ] && { printf -- '--- %s\n' "$cfg"; cat "$cfg"; }
+      done
+      printf -- '--- lipo\n'
+      lipo -detailed_info "$BUILT_PLUGIN"
+      for half in "$CARGO_TARGET_DIR/$this_target/release/$LIB" "$CARGO_TARGET_DIR/$other_target/release/$LIB" "$BUILT_PLUGIN"; do
+        [ -f "$half" ] || continue
+        printf -- '--- %s\n' "$half"
+        ls -l "$half"
+        for a in arm64 x86_64; do
+          lipo "$half" -verify_arch "$a" 2> /dev/null || continue
+          printf '%s LC_SYMTAB:\n' "$a"
+          otool -arch "$a" -l "$half" | grep -A5 LC_SYMTAB
+          if arch -"$a" /usr/bin/true 2> /dev/null; then
+            printf '%s load: ' "$a"
+            arch -"$a" "$WORK/loadcheck" "$half" 2>&1 && echo ok
+          fi
+        done
+      done
+      printf '==== end of load check diagnostics\n'
+    } >> "$LOG" 2>&1
+  }
+  load_check() {
+    # 0 when every half this Mac can run loads; 1 (with load_error and check_arch set) when macOS rejects one
+    for check_arch in arm64 x86_64; do
+      lipo "$BUILT_PLUGIN" -verify_arch "$check_arch" 2> /dev/null || continue
+      arch -"$check_arch" /usr/bin/true 2> /dev/null || continue  # this Mac cannot run that half (no Rosetta, or an Intel Mac)
+      load_error="$(arch -"$check_arch" "$WORK/loadcheck" "$BUILT_PLUGIN" 2>&1)"
+      load_status=$?
+      printf 'load check %s: status %s %s\n' "$check_arch" "$load_status" "$load_error" >> "$LOG"
+      [ "$load_status" = 1 ] && return 1
+    done
+    return 0
+  }
+  if ! load_check; then
+    # Apple's ld-27106 (Command Line Tools 27.2) leaves the arm64 string table 4 bytes off 8-byte
+    # alignment (no padding after an odd-length indirect symbol table), which macOS 27's loader
+    # refuses; strip keeps that layout. Relink the rejected half with rustc's own lld instead, which
+    # pads every LINKEDIT table. cargo rustc redoes only the final link; dependencies stay cached.
+    say "      macOS rejected the plugin ($check_arch half). Relinking it with Rust's own linker..."
+    mac_load_diagnostics
+    case "$check_arch" in arm64) fail_target=aarch64-apple-darwin ;; *) fail_target=x86_64-apple-darwin ;; esac
+    gcc_ld="$(cd "$SRC" && rustc --print sysroot)/lib/rustlib/$(cd "$SRC" && rustc -vV | sed -n 's/^host: //p')/bin/gcc-ld"
+    [ -x "$gcc_ld/ld64.lld" ] || stop "Rust's own linker is missing ($gcc_ld/ld64.lld), so the plugin macOS rejected cannot be relinked. Nothing was installed. Please send $LOG to the developers."
+    PLUGIN_CARGO=rustc
+    run "the plugin did not relink with Rust's linker" build_plugin --target "$fail_target" -- -C link-arg=-fuse-ld=lld -C "link-arg=-B$gcc_ld"
+    unset PLUGIN_CARGO
+    if [ "$BUILT_PLUGIN" = "$WORK/mac.xpl" ]; then
+      run "the relinked halves did not join" lipo -create "$CARGO_TARGET_DIR/$this_target/release/$LIB" "$CARGO_TARGET_DIR/$other_target/release/$LIB" -output "$WORK/mac.xpl"
+    fi
+    if ! load_check; then
+      say ""
+      say "$load_error"
+      mac_load_diagnostics
+      stop "macOS will not load the plugin that was just built ($check_arch half), even after repairing it, so X-Plane would not either. Nothing was installed; your current plugin is untouched. Please send $LOG to the developers."
+    fi
+    say "      Repaired."
+  fi
+  say "      macOS accepts the plugin file."
+fi
 
 step "Building the screens..."
 INSTRUMENTS="$WORK/instruments"
