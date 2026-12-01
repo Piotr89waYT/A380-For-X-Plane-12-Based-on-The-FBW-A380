@@ -226,6 +226,11 @@ struct BridgeScreen {
 /// On an approach every display moves at once (tapes, a short-range ND,
 /// terrain), which reached 25 MB a frame under the old 80 MB ceiling.
 const PACE_BUDGET: std::time::Duration = std::time::Duration::from_millis(6);
+/// A frame that spent more than this waiting for the render threads means they are behind (a weak CPU):
+/// waiting then only blocks X-Plane's main thread (up to the whole budget every frame) for a frame that is late anyway.
+const PACE_GIVE_UP: std::time::Duration = std::time::Duration::from_millis(2);
+/// How long the waiting stays off after such a frame before it is tried again.
+const PACE_BACK_OFF: std::time::Duration = std::time::Duration::from_secs(1);
 const UPLOAD_BUDGET_BYTES: usize = 16 << 20;
 
 const UNIT_SCREENS: [(Du, &str); 6] = [
@@ -349,6 +354,7 @@ pub struct Displays {
     /// What is left of this X-Plane frame's [`UPLOAD_BUDGET_BYTES`].
     upload_budget: usize,
     pace_budget: std::time::Duration,
+    pace_off_until: Option<std::time::Instant>,
     efis_refs: Option<[Option<xp::DataRef>; 4]>,
     /// The ambient-light sensor ([`ambient`]), its datarefs (outside light
     /// level, sun pitch, cloud coverage) and when it last read.
@@ -736,6 +742,7 @@ impl Displays {
             bridge: None,
             upload_budget: UPLOAD_BUDGET_BYTES,
             pace_budget: PACE_BUDGET,
+            pace_off_until: None,
             efis_refs: None,
             ambient: ambient::Sensor::default(),
             ambient_refs: None,
@@ -1948,7 +1955,7 @@ impl Displays {
         popout::tend(self);
         // Once per X-Plane frame, from the plugin's tick: a fresh upload budget.
         self.upload_budget = UPLOAD_BUDGET_BYTES;
-        self.pace_budget = PACE_BUDGET;
+        (self.pace_budget, self.pace_off_until) = next_pace_budget(self.pace_budget, self.pace_off_until, std::time::Instant::now());
         if let Some(xplm) = self.xplm {
             self.view_scale.refresh(xplm);
         }
@@ -2298,6 +2305,35 @@ pub fn update_brightness(read: impl FnMut(&str) -> Option<f64>) {
 /// live GL context) only runs then, so the normal case never calls glGet.
 fn resolve_viewport(dataref: Option<[c_int; 4]>, fallback: impl FnOnce() -> [c_int; 4]) -> [c_int; 4] {
     dataref.unwrap_or_else(fallback)
+}
+
+/// The next frame's wait budget for the native render threads, from what the last frame left of its budget:
+/// none while backing off after a frame that waited over [`PACE_GIVE_UP`].
+fn next_pace_budget(left: std::time::Duration, off_until: Option<std::time::Instant>, now: std::time::Instant) -> (std::time::Duration, Option<std::time::Instant>) {
+    // Only a frame that had the budget (not backing off) can have waited.
+    let waited_long = off_until.is_none() && PACE_BUDGET.saturating_sub(left) > PACE_GIVE_UP;
+    let off_until = if waited_long { Some(now + PACE_BACK_OFF) } else { off_until.filter(|t| now < *t) };
+    (if off_until.is_some() { std::time::Duration::ZERO } else { PACE_BUDGET }, off_until)
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn waiting_backs_off_after_a_slow_frame_then_comes_back() {
+        let t0 = Instant::now();
+        // Render threads keeping up: the budget stays.
+        assert_eq!(next_pace_budget(PACE_BUDGET - Duration::from_millis(1), None, t0), (PACE_BUDGET, None));
+        // A frame that waited 5 ms: no waiting for the next second.
+        let (b, off) = next_pace_budget(Duration::from_millis(1), None, t0);
+        assert_eq!((b, off), (Duration::ZERO, Some(t0 + PACE_BACK_OFF)));
+        // A frame with a zero budget waited nothing, so it does not extend the back-off.
+        assert_eq!(next_pace_budget(Duration::ZERO, off, t0 + Duration::from_millis(500)), (Duration::ZERO, off));
+        // After the back-off, waiting is tried again.
+        assert_eq!(next_pace_budget(Duration::ZERO, off, t0 + PACE_BACK_OFF), (PACE_BUDGET, None));
+    }
 }
 
 #[cfg(test)]
