@@ -436,7 +436,14 @@ case "$OS-$ARCH" in
   mac-*) NATIVE_ASSET=liba380_displays-mac.dylib; NATIVE_NAME=liba380_displays.dylib ;;
   *) NATIVE_ASSET="" ;;
 esac
-if [ -n "$NATIVE_ASSET" ] && curl -fsSL "$RELEASES/latest/download/$NATIVE_ASSET" -o "$WORK/$NATIVE_NAME" >> "$LOG" 2>&1; then
+if [ -n "$NATIVE_ASSET" ] && [ -n "${A380_NATIVE_LIB:-}" ]; then
+  # a library handed over by hand (tester builds), instead of the release download
+  [ -f "$A380_NATIVE_LIB" ] || stop "A380_NATIVE_LIB points at $A380_NATIVE_LIB, which does not exist"
+  cp "$A380_NATIVE_LIB" "$WORK/$NATIVE_NAME"
+  xattr -d com.apple.quarantine "$WORK/$NATIVE_NAME" 2>/dev/null || true
+  NATIVE_LIB="$WORK/$NATIVE_NAME"
+  say "      Using $A380_NATIVE_LIB."
+elif [ -n "$NATIVE_ASSET" ] && curl -fsSL "$RELEASES/latest/download/$NATIVE_ASSET" -o "$WORK/$NATIVE_NAME" >> "$LOG" 2>&1; then
   NATIVE_LIB="$WORK/$NATIVE_NAME"
   say "      Using $NATIVE_ASSET from the latest release."
 else
@@ -449,9 +456,9 @@ PLUGIN_DIR="$AIRCRAFT/plugins/fbw_a380_systems"
 BUILT_PLUGIN=""
 build_plugin() {
   if [ -n "$NATIVE_LIB" ]; then
-    (cd "$SRC" && A380_DISPLAYS_PREBUILT="$NATIVE_LIB" cargo "${PLUGIN_CARGO:-build}" --release --features js,native-displays --lib "$@")
+    (cd "$SRC" && A380_DISPLAYS_PREBUILT="$NATIVE_LIB" cargo build --release --features js,native-displays --lib "$@")
   else
-    (cd "$SRC" && cargo "${PLUGIN_CARGO:-build}" --release --features js --lib "$@")
+    (cd "$SRC" && cargo build --release --features js --lib "$@")
   fi
 }
 if [ "$OS" = mac ]; then
@@ -537,20 +544,118 @@ EOF
     return 0
   }
   if ! load_check; then
-    # Apple's ld-27106 (Command Line Tools 27.2) leaves the arm64 string table 4 bytes off 8-byte
-    # alignment (no padding after an odd-length indirect symbol table), which macOS 27's loader
-    # refuses; strip keeps that layout. Relink the rejected half with rustc's own lld instead, which
-    # pads every LINKEDIT table. cargo rustc redoes only the final link; dependencies stay cached.
-    say "      macOS rejected the plugin ($check_arch half). Relinking it with Rust's own linker..."
+    # Apple's ld-27106 (Command Line Tools 27.2) leaves no padding after an odd-length indirect
+    # symbol table, so the arm64 string table starts 4 bytes off 8-byte alignment and macOS 27's
+    # loader refuses the file. strip keeps that layout, and rustc's lld cannot read that SDK's .tbd
+    # files, so add the 4 bytes after linking: unsign, pad, re-sign.
+    say "      macOS rejected the plugin ($check_arch half). Repairing it..."
     mac_load_diagnostics
+    cat > "$WORK/machofix.c" <<'MACHOFIX'
+/* machofix FILE: pad a thin 64-bit Mach-O's string table to 8-byte alignment.
+   Apple ld-27106 leaves no padding after an odd-length indirect symbol table, so the string
+   table starts 4 bytes off and macOS 27's loader refuses the file. Older linkers add those
+   4 bytes; this adds them afterwards. The file must be unsigned (codesign --remove-signature
+   first, codesign -s - after). Exit 0 when padded or already aligned, 1 on any error. */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint32_t rd32(const unsigned char *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static uint64_t rd64(const unsigned char *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static void wr32(unsigned char *p, uint32_t v) { memcpy(p, &v, 4); }
+static void wr64(unsigned char *p, uint64_t v) { memcpy(p, &v, 8); }
+static int fail(const char *why) { fprintf(stderr, "machofix: %s\n", why); return 1; }
+
+static uint32_t stroff, pad;
+static void shift(unsigned char *p) { uint32_t v = rd32(p); if (v && v >= stroff) wr32(p, v + pad); }
+
+int main(int argc, char **argv) {
+  if (argc != 2) return fail("usage: machofix FILE");
+  FILE *f = fopen(argv[1], "rb");
+  if (!f) return fail("cannot open the file");
+  fseek(f, 0, SEEK_END);
+  long n = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  unsigned char *buf = malloc(n > 0 ? (size_t)n : 1);
+  if (!buf || n < 32 || fread(buf, 1, (size_t)n, f) != (size_t)n) return fail("cannot read the file");
+  fclose(f);
+  if (rd32(buf) != 0xfeedfacf) return fail("not a thin 64-bit little-endian Mach-O");  /* host and file both little-endian */
+  uint32_t ncmds = rd32(buf + 16), sizeofcmds = rd32(buf + 20);
+  if (32 + (uint64_t)sizeofcmds > (uint64_t)n) return fail("load commands run past the end of the file");
+
+  unsigned char *symtab = NULL, *linkedit = NULL, *cmdp[4096];
+  uint64_t top = 0;
+  unsigned char *p = buf + 32, *end = p + sizeofcmds;
+  if (ncmds > 4096) return fail("too many load commands");
+  for (uint32_t i = 0; i < ncmds; i++) {
+    if (p + 8 > end) return fail("truncated load command");
+    uint32_t cmd = rd32(p), size = rd32(p + 4);
+    if (size < 8 || p + size > end) return fail("bad load command size");
+    cmdp[i] = p;
+    if (cmd == 0x1d) return fail("the file is still signed: run codesign --remove-signature first");
+    if (cmd == 0x2 && size >= 24) symtab = p;
+    if (cmd == 0x19 && size >= 72) {
+      uint64_t seg_top = rd64(p + 24) + rd64(p + 32);
+      if (seg_top > top) top = seg_top;
+      if (strncmp((const char *)p + 8, "__LINKEDIT", 16) == 0) linkedit = p;
+    }
+    p += size;
+  }
+  if (!symtab || !linkedit) return fail("no symbol table or no __LINKEDIT segment");
+  stroff = rd32(symtab + 16);
+  if ((uint64_t)stroff + rd32(symtab + 20) > (uint64_t)n) return fail("the string table runs past the end of the file");
+  if (stroff % 8 == 0) { printf("machofix: string table already aligned at %u\n", stroff); return 0; }
+  pad = 8 - stroff % 8;
+
+  /* __LINKEDIT must end both the file and the address space, so it can grow by pad bytes */
+  uint64_t fileoff = rd64(linkedit + 40), filesize = rd64(linkedit + 48), vmaddr = rd64(linkedit + 24), vmsize = rd64(linkedit + 32);
+  if (fileoff + filesize != (uint64_t)n) return fail("__LINKEDIT does not end the file");
+  if (vmaddr + vmsize != top) return fail("__LINKEDIT is not the last segment");
+
+  for (uint32_t i = 0; i < ncmds; i++) {
+    unsigned char *c = cmdp[i];
+    uint32_t cmd = rd32(c), size = rd32(c + 4);
+    switch (cmd) {
+      case 0x2: shift(c + 8); shift(c + 16); break;  /* LC_SYMTAB: symoff, stroff */
+      case 0xb:                                       /* LC_DYSYMTAB: toc, modtab, extrefsym, indirectsym, extrel, locrel */
+        if (size >= 80) for (int o = 32; o <= 72; o += 8) shift(c + o);
+        break;
+      case 0x22: case 0x80000022:                     /* LC_DYLD_INFO(_ONLY): rebase, bind, weak, lazy, export */
+        if (size >= 48) for (int o = 8; o <= 40; o += 8) shift(c + o);
+        break;
+      case 0x1e: case 0x26: case 0x29: case 0x2b: case 0x2e: case 0x36:  /* linkedit_data_command: dataoff */
+      case 0x80000033: case 0x80000034:
+        if (size >= 16) shift(c + 8);
+        break;
+    }
+  }
+  filesize += pad;
+  wr64(linkedit + 48, filesize);
+  if (filesize > vmsize) wr64(linkedit + 32, (filesize + 0x3fff) & ~(uint64_t)0x3fff);
+
+  static const unsigned char zeros[8];
+  f = fopen(argv[1], "wb");
+  if (!f || fwrite(buf, 1, stroff, f) != stroff || fwrite(zeros, 1, pad, f) != pad ||
+      fwrite(buf + stroff, 1, (size_t)n - stroff, f) != (size_t)n - stroff || fclose(f) != 0)
+    return fail("cannot write the file");
+  printf("machofix: string table moved from %u to %u\n", stroff, stroff + pad);
+  return 0;
+}
+MACHOFIX
+    run "the plugin repair tool did not compile" cc -O2 -o "$WORK/machofix" "$WORK/machofix.c"
     case "$check_arch" in arm64) fail_target=aarch64-apple-darwin ;; *) fail_target=x86_64-apple-darwin ;; esac
-    gcc_ld="$(cd "$SRC" && rustc --print sysroot)/lib/rustlib/$(cd "$SRC" && rustc -vV | sed -n 's/^host: //p')/bin/gcc-ld"
-    [ -x "$gcc_ld/ld64.lld" ] || stop "Rust's own linker is missing ($gcc_ld/ld64.lld), so the plugin macOS rejected cannot be relinked. Nothing was installed. Please send $LOG to the developers."
-    PLUGIN_CARGO=rustc
-    run "the plugin did not relink with Rust's linker" build_plugin --target "$fail_target" -- -C link-arg=-fuse-ld=lld -C "link-arg=-B$gcc_ld"
-    unset PLUGIN_CARGO
+    fixed_half="$WORK/$fail_target.dylib"
+    run "the rejected half could not be copied" cp "$CARGO_TARGET_DIR/$fail_target/release/$LIB" "$fixed_half"
+    codesign --remove-signature "$fixed_half" >> "$LOG" 2>&1  # an unsigned half is fine; machofix refuses a signed one
+    run "the plugin could not be repaired" "$WORK/machofix" "$fixed_half"
+    run "the repaired plugin could not be signed" codesign --force --sign - "$fixed_half"
     if [ "$BUILT_PLUGIN" = "$WORK/mac.xpl" ]; then
-      run "the relinked halves did not join" lipo -create "$CARGO_TARGET_DIR/$this_target/release/$LIB" "$CARGO_TARGET_DIR/$other_target/release/$LIB" -output "$WORK/mac.xpl"
+      other_half="$CARGO_TARGET_DIR/$this_target/release/$LIB"
+      [ "$fail_target" = "$this_target" ] && other_half="$CARGO_TARGET_DIR/$other_target/release/$LIB"
+      run "the repaired halves did not join" lipo -create "$fixed_half" "$other_half" -output "$WORK/mac.xpl"
+    else
+      BUILT_PLUGIN="$fixed_half"
     fi
     if ! load_check; then
       say ""
