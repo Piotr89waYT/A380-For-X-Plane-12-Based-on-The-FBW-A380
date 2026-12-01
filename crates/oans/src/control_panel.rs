@@ -396,10 +396,8 @@ impl ControlPanel {
 
     fn sort_airports(&mut self, mode: AirportSearchMode) {
         let mut array = self.airports.clone();
-        array.sort_by(|a, b| match (airport_prop(a, mode), airport_prop(b, mode)) {
-            (Some(x), Some(y)) => x.encode_utf16().cmp(y.encode_utf16()),
-            _ => std::cmp::Ordering::Equal,
-        });
+        // None as "" keeps a total order (std sort panics otherwise); those airports are filtered out below anyway.
+        array.sort_by(|a, b| airport_prop(a, mode).unwrap_or("").encode_utf16().cmp(airport_prop(b, mode).unwrap_or("").encode_utf16()));
         self.sorted_airports = array.into_iter().filter(|a| airport_prop(a, mode).is_some()).collect();
         self.update_airport_search_data();
     }
@@ -626,7 +624,7 @@ impl ControlPanel {
         let dist = |a: &AmdbAirport| distance_to(ppos, a.coordinates);
         if ![6.0, 7.0, 8.0, 9.0].contains(&fwc_flight_phase) {
             let mut nearest: Vec<Rc<AmdbAirport>> = self.airports.iter().filter(|a| dist(a) < 20.0).cloned().collect();
-            nearest.sort_by(|a, b| (dist(a) - dist(b)).partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal));
+            nearest.sort_by(|a, b| dist(a).total_cmp(&dist(b)));
             if let Some(ap) = nearest.first().cloned() {
                 if Some(ap.idarpt.as_str()) != self.loaded_airport.as_ref().map(|l| l.idarpt.as_str()) {
                     self.display_airport(source, &ap.idarpt);
