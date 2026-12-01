@@ -727,7 +727,8 @@ if [ -n "$LIVERY_IDS" ]; then
   export FBW_XP_PLAIN=1
   for id in $LIVERY_IDS; do
     say "      $id"
-    run "the livery $id did not install" "$ENGINE" livery-install --xplane "$XPLANE" --id "$id" --edition "$LIVERY_EDITION"
+    # a broken livery must not hide that the aircraft itself installed fine
+    "$ENGINE" livery-install --xplane "$XPLANE" --id "$id" --edition "$LIVERY_EDITION" >> "$LOG" 2>&1 || say "      WARNING: the livery $id did not install; skipped. See $LOG"
   done
   [ "$OS" = mac ] && xattr -dr com.apple.quarantine "$AIRCRAFT/liveries" >> "$LOG" 2>&1
 fi
