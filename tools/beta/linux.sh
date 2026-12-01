@@ -436,7 +436,14 @@ case "$OS-$ARCH" in
   mac-*) NATIVE_ASSET=liba380_displays-mac.dylib; NATIVE_NAME=liba380_displays.dylib ;;
   *) NATIVE_ASSET="" ;;
 esac
-if [ -n "$NATIVE_ASSET" ] && curl -fsSL "$RELEASES/latest/download/$NATIVE_ASSET" -o "$WORK/$NATIVE_NAME" >> "$LOG" 2>&1; then
+if [ -n "$NATIVE_ASSET" ] && [ -n "${A380_NATIVE_LIB:-}" ]; then
+  # a library handed over by hand (tester builds), instead of the release download
+  [ -f "$A380_NATIVE_LIB" ] || stop "A380_NATIVE_LIB points at $A380_NATIVE_LIB, which does not exist"
+  cp "$A380_NATIVE_LIB" "$WORK/$NATIVE_NAME"
+  xattr -d com.apple.quarantine "$WORK/$NATIVE_NAME" 2>/dev/null || true
+  NATIVE_LIB="$WORK/$NATIVE_NAME"
+  say "      Using $A380_NATIVE_LIB."
+elif [ -n "$NATIVE_ASSET" ] && curl -fsSL "$RELEASES/latest/download/$NATIVE_ASSET" -o "$WORK/$NATIVE_NAME" >> "$LOG" 2>&1; then
   NATIVE_LIB="$WORK/$NATIVE_NAME"
   say "      Using $NATIVE_ASSET from the latest release."
 else
@@ -719,7 +726,8 @@ if [ -n "$LIVERY_IDS" ]; then
   export FBW_XP_PLAIN=1
   for id in $LIVERY_IDS; do
     say "      $id"
-    run "the livery $id did not install" "$ENGINE" livery-install --xplane "$XPLANE" --id "$id" --edition "$LIVERY_EDITION"
+    # a broken livery must not hide that the aircraft itself installed fine
+    "$ENGINE" livery-install --xplane "$XPLANE" --id "$id" --edition "$LIVERY_EDITION" >> "$LOG" 2>&1 || say "      WARNING: the livery $id did not install; skipped. See $LOG"
   done
   [ "$OS" = mac ] && xattr -dr com.apple.quarantine "$AIRCRAFT/liveries" >> "$LOG" 2>&1
 fi
