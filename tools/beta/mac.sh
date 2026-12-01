@@ -448,7 +448,9 @@ elif [ -n "$NATIVE_ASSET" ] && curl -fsSL "$RELEASES/latest/download/$NATIVE_ASS
   say "      Using $NATIVE_ASSET from the latest release."
 else
   rm -f "$WORK/$NATIVE_NAME" 2>/dev/null
-  say "      No native screens for $OS $ARCH yet; the plugin draws the screens with its built-in page engine."
+  # The browser screens are gone: a plugin built without the native screens would show none.
+  [ -n "$NATIVE_ASSET" ] && stop "the native screens ($NATIVE_ASSET) could not be downloaded from the latest release, and without them the aircraft has no screens, so the plugin was not built. Check your internet connection and run this again, or ask the developers whether the release has $NATIVE_ASSET. The whole log is $LOG"
+  stop "there are no native screens for $OS $ARCH, and without them the aircraft has no screens, so the plugin was not built. The whole log is $LOG"
 fi
 
 step "Compiling the plugin. This can take 20 minutes or more the first time..."
