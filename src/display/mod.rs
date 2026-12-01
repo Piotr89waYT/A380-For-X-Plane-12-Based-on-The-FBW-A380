@@ -1965,12 +1965,6 @@ impl Displays {
                 let powered = live || seen.is_some_and(|t| now.duration_since(t) < POWER_RIDE_THROUGH);
                 *value = screens::brightness(read(&format!("LIGHT POTENTIOMETER:{}", d.potentiometer)), powered) * auto;
             }
-            if !s.brightness.is_empty() && crate::browser_screens::shows(s.def.id) {
-                if screen_breaker_open(s.def.id) {
-                    s.brightness.iter_mut().for_each(|v| *v = 0.);
-                }
-                crate::browser_screens::publish_dimming(s.def.id, &s.brightness);
-            }
         }
         self.request_redraws();
     }
@@ -2091,9 +2085,6 @@ impl Displays {
             .iter()
             .map(|def| {
                 let (dw, dh) = crate::xphfbw_bridge_views::device_size(def.id, def.width, def.height);
-                if crate::browser_screens::shows(def.id) {
-                    return None;
-                }
                 let block = ScreenBlock::create(tag, def.id, dw, dh);
                 if block.is_none() {
                     log(&format!("could not create the XPHFBW ScreenBlock for {}", def.id));
@@ -2430,18 +2421,9 @@ pub fn start(xplm: &'static Xplm) {
         }
         *guard = Some(displays);
     }
-    crate::browser_screens::note_avionics(&api);
     // Made without holding the lock: X-Plane may call back straight away.
     let mut handles = Vec::new();
     for (index, def) in SCREENS.iter().enumerate() {
-        if crate::browser_screens::shows(def.id) {
-            let handle = crate::browser_screens::create_device(&api, def, index as *mut c_void);
-            if handle.is_null() {
-                log(&format!("X-Plane refused the browser device {}", def.id));
-            }
-            handles.push(handle);
-            continue;
-        }
         let id = CString::new(def.id).expect("no nul");
         let title = CString::new(def.title).expect("no nul");
         let (dw, dh) = crate::xphfbw_bridge_views::device_size(def.id, def.width, def.height);
@@ -2533,7 +2515,6 @@ pub fn stop(xplm: &'static Xplm) {
     if crate::xp11_shim::is_xp11() {
         panel_xp11::stop();
     }
-    crate::browser_screens::stop(xplm.avionics().as_ref());
     xplm.unregister_key_sniffer(key_sniffer, false, std::ptr::null_mut());
     release_keyboard("the displays are shutting down");
     let taken = DISPLAYS.lock().ok().and_then(|mut g| g.take());
@@ -2667,9 +2648,6 @@ pub(crate) fn typed_into_cockpit(ch: u32, vkey: u32, flags: c_int) -> bool {
 unsafe extern "C" fn key_sniffer(key: c_char, flags: c_int, vkey: c_char, _refcon: *mut c_void) -> c_int {
     const PASS_ON: c_int = 1;
     const SWALLOW: c_int = 0;
-    if let Some(taken) = crate::browser_screens::sniff_key(key as u8 as u32, vkey as u8 as u32, flags) {
-        return if taken { SWALLOW } else { PASS_ON };
-    }
     let now = now_ms();
     let screen = typing_screen(now);
     if screen < 0 {
