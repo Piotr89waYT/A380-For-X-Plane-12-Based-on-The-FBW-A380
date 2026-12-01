@@ -10,6 +10,13 @@ on:
         required: false
   release:
     types: [published]
+  # Vihaan's repo only (see the job's if): merging screens changes into main rebuilds the dylib
+  # and puts it on the latest release, so the first merge attaches it to the current release.
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/mac-displays.yml"
+      - "a380-displays/**"
 
 permissions:
   contents: write
@@ -20,6 +27,8 @@ env:
 
 jobs:
   dylib:
+    # forks skip push runs, so pushing to a fork never builds Skia
+    if: github.event_name != 'push' || github.repository == 'Vihaan2012-cmyk/A380-For-X-Plane-12-Based-on-The-FBW-A380'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -83,8 +92,11 @@ jobs:
           path: liba380_displays-mac.dylib
 
       - name: Attach to release
-        if: github.event_name == 'release' || inputs.release_tag != ''
+        if: github.event_name != 'workflow_dispatch' || inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
-        run: gh release upload "$TAG" liba380_displays-mac.dylib --clobber
+        run: |
+          # a push to main goes on the latest release, the one mac.sh downloads from
+          [ -n "$TAG" ] || TAG=$(gh release view --json tagName -q .tagName)
+          gh release upload "$TAG" liba380_displays-mac.dylib --clobber
