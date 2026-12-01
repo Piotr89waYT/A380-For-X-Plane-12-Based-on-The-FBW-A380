@@ -10,11 +10,6 @@ on:
         required: false
   release:
     types: [published]
-  # any branch push touching the library builds it (artifact only), so forks can get one without merging
-  push:
-    paths:
-      - ".github/workflows/mac-displays.yml"
-      - "a380-displays/**"
 
 permissions:
   contents: write
