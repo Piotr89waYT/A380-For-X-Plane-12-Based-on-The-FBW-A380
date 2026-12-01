@@ -236,17 +236,22 @@ struct Group {
     gate: GatedSwitch,
     xp_name: &'static str,
     xp_indices: &'static [usize],
-    seq: Option<VariableIdentifier>,
+    seq: Vec<VariableIdentifier>,
     last_seq: f64,
 }
 impl Group {
     fn new(circuits: Vec<usize>) -> Self {
-        Self { circuits, gate: GatedSwitch::default(), xp_name: "", xp_indices: &[], seq: None, last_seq: 0. }
+        Self { circuits, gate: GatedSwitch::default(), xp_name: "", xp_indices: &[], seq: Vec::new(), last_seq: 0. }
     }
 
     fn watched(circuits: Vec<usize>, vars: &mut Vars, xp_name: &'static str, xp_indices: &'static [usize]) -> Self {
-        let seq = vars.register_named(&cockpit_seq_name(xp_name, xp_indices.first().copied()));
-        Self { xp_name, xp_indices, seq: Some(seq), ..Self::new(circuits) }
+        // One counter per index: the cockpit may write any index of the group (the nose light writes [5], not [4]).
+        let seq = if xp_indices.is_empty() {
+            vec![vars.register_named(&cockpit_seq_name(xp_name, None))]
+        } else {
+            xp_indices.iter().map(|&i| vars.register_named(&cockpit_seq_name(xp_name, Some(i)))).collect()
+        };
+        Self { xp_name, xp_indices, seq, ..Self::new(circuits) }
     }
 
     fn cockpit_wrote(&mut self, vars: &mut Vars, commands: &[(String, Option<usize>, f64)]) -> bool {
@@ -259,8 +264,10 @@ impl Group {
                 self.gate.force(*value);
             }
         }
-        let Some(id) = self.seq else { return false };
-        let seq = vars.read(&id);
+        if self.seq.is_empty() {
+            return false;
+        }
+        let seq: f64 = self.seq.iter().map(|id| vars.read(id)).sum();
         let wrote = seq != self.last_seq;
         self.last_seq = seq;
         wrote
@@ -993,6 +1000,8 @@ mod tests {
     #[test]
     fn the_cockpit_counter_name_matches_what_main_lua_bumps() {
         assert_eq!(cockpit_seq_name("landing_lights_switch", Some(0)), "XSEQ_sim_cockpit2_switches_landing_lights_switch_0_");
+        // The tester's log showed main.lua bumping the nose light's second index.
+        assert_eq!(cockpit_seq_name("landing_lights_switch", Some(5)), "XSEQ_sim_cockpit2_switches_landing_lights_switch_5_");
         assert_eq!(cockpit_seq_name("strobe_lights_on", None), "XSEQ_sim_cockpit2_switches_strobe_lights_on");
     }
 

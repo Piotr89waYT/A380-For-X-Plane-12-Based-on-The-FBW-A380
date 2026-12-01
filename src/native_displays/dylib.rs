@@ -111,7 +111,9 @@ pub fn log_native_faults() {
             }
             let len = GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32) as usize;
             let file = String::from_utf16_lossy(&name[..len]);
-            let file = file.rsplit(['\\', '/']).next().unwrap_or("").to_owned();
+            // Keep up to three path parts: many plugins are all named win.xpl, the folder tells them apart.
+            let parts: Vec<&str> = file.rsplit(['\\', '/']).take(3).collect();
+            let file = parts.into_iter().rev().collect::<Vec<_>>().join("/");
             format!("{file}+{:#x}", address as usize - module as usize)
         }
     }
