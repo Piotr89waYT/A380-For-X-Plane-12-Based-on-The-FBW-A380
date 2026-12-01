@@ -1,4 +1,4 @@
-/target/
+target/
 /dist/
 /fbw-buildtarget-*/
 /distribution/**/node_modules/
