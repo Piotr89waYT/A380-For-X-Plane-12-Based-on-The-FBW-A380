@@ -327,6 +327,10 @@ pub fn lp_section(m: &GroundModel) -> Node {
 }
 
 pub fn js_fixed(v: f64, d: usize) -> String {
+    // As JS toFixed: NaN, Infinity and huge values have no fixed form (the split below would panic).
+    if !v.is_finite() || v.abs() >= 1e21 {
+        return crate::js::num(v);
+    }
     let exact = format!("{:.60}", v.abs());
     let (int, frac) = exact.split_once('.').unwrap();
     let mut digits: Vec<u8> = int.bytes().chain(frac.bytes().take(d)).map(|b| b - b'0').collect();

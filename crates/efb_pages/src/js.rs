@@ -219,6 +219,9 @@ mod tests {
         assert_eq!(num(26.000000000000004), "26.000000000000004");
         assert_eq!(num(1e21), "1e+21");
         assert_eq!(js_fixed(0.25, 1), "0.3");
+        assert_eq!(js_fixed(f64::NAN, 1), "NaN");
+        assert_eq!(js_fixed(f64::NEG_INFINITY, 2), "-Infinity");
+        assert_eq!(crate::jv::to_exp(f64::NAN, 2), "NaN");
         assert_eq!(locale_int(1234567.4), "1,234,567");
     }
 

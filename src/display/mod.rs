@@ -1229,8 +1229,8 @@ impl Displays {
         let height = header.height.load(Ordering::Relaxed);
         let now = std::time::Instant::now();
         let waited = bs.last_upload_at.map_or(UPLOAD_MAX_WAIT, |t| now - t);
-        // A screen with no dimming regions (SCREEN_ISIS_1, Clock, RTPI, BAT,
-        // SCREEN_EFB) dims in its own drawing rather than through this
+        // A screen with no dimming regions (SCREEN_ISIS_1, Clock, RTPI, BAT)
+        // dims in its own drawing rather than through this
         // mechanism (`ScreenDef::dimming`'s doc comment) and is never
         // considered dark here: `brightness.iter().all(..)` is vacuously
         // true on an empty slice, which would otherwise skip every upload
@@ -1962,9 +1962,14 @@ impl Displays {
         #[cfg(feature = "native-displays")]
         self.native_tick();
         let auto = self.ambient_factor();
+        let efb = crate::app_settings::current().efb_brightness as f32;
         for s in &mut self.screens {
             let now = std::time::Instant::now();
             for ((value, d), seen) in s.brightness.iter_mut().zip(s.def.dimming).zip(s.powered_at.iter_mut()) {
+                if d.buses.is_empty() {
+                    *value = efb * auto;
+                    continue;
+                }
                 let live = d.buses.iter().any(|bus| read(bus).is_some_and(|v| v != 0.));
                 if live {
                     *seen = Some(now);

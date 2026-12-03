@@ -441,6 +441,15 @@ fn images_and_gradients_draw() {
 }
 
 #[test]
+fn the_efb_dims_from_its_own_setting_with_no_bus_or_knob() {
+    let mut displays = Displays::new(None, PathBuf::new());
+    displays.update_brightness(|_| None);
+    let b = displays.screens[screens::find("SCREEN_EFB").unwrap()].brightness.clone();
+    assert_eq!(b.len(), 1);
+    assert_eq!(b[0], crate::app_settings::current().efb_brightness as f32);
+}
+
+#[test]
 fn the_mfd_sides_dim_with_their_own_knobs() {
     let def = &SCREENS[screens::find("SCREEN_DU_MFD").unwrap()];
     let (w, h) = (def.width, def.height);

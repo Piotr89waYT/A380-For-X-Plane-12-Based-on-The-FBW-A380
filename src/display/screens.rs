@@ -30,7 +30,8 @@ pub struct Dimming {
     pub region: [u32; 4],
     /// The `LIGHT POTENTIOMETER` index.
     pub potentiometer: u32,
-    /// Variables (without `L:`), any of which powers the region.
+    /// Variables (without `L:`), any of which powers the region. Empty:
+    /// battery powered, brightness from the EFB setting instead.
     pub buses: &'static [&'static str],
 }
 
@@ -92,14 +93,12 @@ pub static SCREENS: &[ScreenDef] = &[
     ScreenDef { id: "SCREEN_DU_RMP_1", title: "A380X RMP 1", width: 1664, height: 1024, dimming: &[full(1664, 1024, 80, &[ESS])] },
     ScreenDef { id: "SCREEN_DU_RMP_2", title: "A380X RMP 2", width: 1664, height: 1024, dimming: &[full(1664, 1024, 81, &[ESS])] },
     ScreenDef { id: "SCREEN_DU_RMP_3", title: "A380X RMP 3", width: 1664, height: 1024, dimming: &[full(1664, 1024, 82, &[DC1])] },
-    // The EFB tablet: no dimming region, like the other screens that dim in
-    // their own drawing (SCREEN_ISIS_1, Clock, RTPI, BAT). Unlike those, this
-    // is deliberate rather than incidental: a real EFB is a portable unit
-    // with its own battery (it works removed from its cradle), so it is not
-    // wired to any aircraft bus or CDS potentiometer here; the app renders
-    // its own brightness setting into the page instead (app/ui/index.html's
-    // "EFB brightness" slider, xphfbw.efbBrightness).
-    ScreenDef { id: "SCREEN_EFB", title: "A380X EFB", width: 1430, height: 1000, dimming: &[] },
+    // The EFB tablet: a portable unit with its own battery, so its one
+    // region has no buses and no potentiometer. `Displays::update_brightness`
+    // drives a bus-less region from the "EFB brightness" setting
+    // (xphfbw.efbBrightness) times the ambient auto-dimming the other
+    // screens get, so it no longer glares at full brightness at night.
+    ScreenDef { id: "SCREEN_EFB", title: "A380X EFB", width: 1430, height: 1000, dimming: &[full(1430, 1000, 0, &[])] },
     // The two OITs (panel.cfg's VCockpit19/20, `A380X/OIT/oit.html?Index=1`
     // and `?Index=2`). Their brightness potentiometers are 78 and 79
     // (OitSimvarPublisher.tsx's `potentiometerCaptain`/`potentiometerFo`);

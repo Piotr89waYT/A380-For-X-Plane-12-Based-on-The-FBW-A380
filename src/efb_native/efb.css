@@ -17,12 +17,10 @@
     --ok: #3ccf6e;
     --warn: #f0b429;
     --bad: #e5484d;
-    --efb-brightness: 1;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
   body {
-    filter: brightness(var(--efb-brightness));
     background:
       radial-gradient(ellipse at 45% 20%, rgba(255,255,255,0.05), transparent 55%),
       repeating-linear-gradient(115deg, rgba(255,255,255,0.018) 0 2px, transparent 2px 60px),
@@ -526,6 +524,7 @@ button.st-cat:hover{background:rgba(255,255,255,0.05);}
 .st-badge.user{color:var(--accent);border-color:var(--accent);}
 .st-ctl{flex:none;display:flex;align-items:center;justify-content:flex-end;}
 .st-inline{display:flex;align-items:center;gap:10px;}
+.st-inline input[type=range]{width:200px;height:24px;flex:none;}
 .st-hidden{display:none !important;}
 .st-seg{display:flex;border:1px solid var(--button-line);border-radius:10px;overflow:hidden;}
 .st-seg button{white-space:nowrap;flex:none;height:auto;border:0 !important;border-radius:0 !important;background:transparent;color:var(--text-dim);padding:8px 14px;font:600 12px 'Segoe UI',system-ui,sans-serif;letter-spacing:0.04em;text-transform:none;}

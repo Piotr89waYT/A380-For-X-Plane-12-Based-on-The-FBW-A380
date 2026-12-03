@@ -1001,7 +1001,7 @@ mod tests {
         let mut drawn: Vec<u32> = crate::display::screens::SCREENS
             .iter()
             .filter(|s| !s.id.starts_with("SCREEN_DU_RMP"))
-            .flat_map(|s| s.dimming.iter().map(|d| d.potentiometer))
+            .flat_map(|s| s.dimming.iter().filter(|d| !d.buses.is_empty()).map(|d| d.potentiometer))
             .collect();
         drawn.sort_unstable();
         drawn.dedup();

@@ -207,6 +207,7 @@ struct NativeSync {
     fence_sync: unsafe extern "system" fn(c_uint, c_uint) -> *mut c_void,
     wait_sync: unsafe extern "system" fn(*mut c_void, c_uint, u64),
     delete_sync: unsafe extern "system" fn(*mut c_void),
+    flush: unsafe extern "system" fn(),
     copy_image_sub_data: unsafe extern "system" fn(c_uint, c_uint, c_int, c_int, c_int, c_int, c_uint, c_uint, c_int, c_int, c_int, c_int, c_int, c_int, c_int),
 }
 
@@ -230,6 +231,8 @@ impl NativeSync {
             fence_sync: std::mem::transmute(find(c"glFenceSync")?),
             wait_sync: std::mem::transmute(find(c"glWaitSync")?),
             delete_sync: std::mem::transmute(find(c"glDeleteSync")?),
+            // GL 1.1 entry point: exported by opengl32.dll itself, not wglGetProcAddress.
+            flush: std::mem::transmute(Some(GetProcAddress(module, c"glFlush".as_ptr())).filter(|p| !p.is_null())?),
             copy_image_sub_data: std::mem::transmute(find(c"glCopyImageSubData")?),
         })
     }
@@ -1186,7 +1189,11 @@ impl Renderer {
             }
             (self.xp.bind_texture)(gpu.texture, 0);
             (gl.generate_mipmap)(GL_TEXTURE_2D);
-            Ok((sync.fence_sync)(0x9117, 0) as usize)
+            let release = (sync.fence_sync)(0x9117, 0);
+            // The render thread glWaitSyncs on this from its own context; an unflushed
+            // fence may never signal there, stalling its GPU queue until the driver resets the device.
+            (sync.flush)();
+            Ok(release as usize)
         }
     }
 
@@ -1895,9 +1902,10 @@ pub fn screens_dim_srgb(b: f32) -> f32 {
 /// and `GL_LINEAR` with a single level samples that straight, aliasing text;
 /// a full chain plus `GL_LINEAR_MIPMAP_LINEAR` lets the driver blend down
 /// instead.
+// Off unless FBW_EFB_GAIN is set: added on top of an undimmed tablet it blew the 3D EFB out to white at night.
 fn efb_gain() -> f32 {
     static GAIN: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *GAIN.get_or_init(|| std::env::var("FBW_EFB_GAIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3f32).clamp(0., 1.))
+    *GAIN.get_or_init(|| std::env::var("FBW_EFB_GAIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0f32).clamp(0., 1.))
 }
 
 fn bridge_mip_levels(width: u32, height: u32) -> c_int {

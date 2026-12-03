@@ -277,6 +277,9 @@ pub fn numeric_cmp(x: &str, y: &str) -> std::cmp::Ordering {
 
 /// `Number.prototype.toExponential(d)`.
 pub fn to_exp(v: f64, d: usize) -> String {
+    if !v.is_finite() {
+        return crate::js::num(v);
+    }
     let s = format!("{:.*e}", d, v);
     let (m, e) = s.split_once('e').unwrap();
     let e: i32 = e.parse().unwrap();

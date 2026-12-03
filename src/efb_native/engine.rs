@@ -36,7 +36,11 @@ impl StyleWorker {
                     }
                     let (gen, body, tab) = job;
                     let started = std::time::Instant::now();
-                    let built = styler.build(&body, &tab);
+                    // A panic here would end this thread and freeze the EFB on its last page.
+                    let Ok(built) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| styler.build(&body, &tab))) else {
+                        crate::log(&format!("efb: styling tab {tab} panicked"));
+                        continue;
+                    };
                     let ms = started.elapsed().as_secs_f64() * 1e3;
                     if ms >= 15.0 {
                         slow += 1;

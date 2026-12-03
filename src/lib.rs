@@ -2876,7 +2876,14 @@ impl Plugin {
             #[cfg(feature = "native-displays")]
             {
                 if crate::native_displays::input::is_native("SCREEN_EFB") {
-                    efb_native::host::tick(&|n| self.vars.value_named(n));
+                    // A panicking EFB page must not skip the rest of the plugin's tick.
+                    let vars = &self.vars;
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| efb_native::host::tick(&|n| vars.value_named(n)))).is_err() {
+                        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                        if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                            crate::log("efb: a page panicked; the EFB skips each frame it does");
+                        }
+                    }
                 }
                 crate::perf::lap("native: oit host");
                 oit_native_host::tick(&mut self.vars, self.time);

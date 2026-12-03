@@ -143,6 +143,8 @@ pub struct AppSettings {
     pub roll_steering: bool,
     pub cabin_scene: u8,
     pub cabin_brightness: f64,
+    /// The EFB settings page's "EFB brightness", 0.2..1.
+    pub efb_brightness: f64,
     pub display_scale: f64,
     pub screens_on_integrated_gpu: bool,
     pub browser_displays: bool,
@@ -202,6 +204,7 @@ impl Default for AppSettings {
             roll_steering: false,
             cabin_scene: 0,
             cabin_brightness: 1.0,
+            efb_brightness: 1.0,
             display_scale: crate::xphfbw_bridge_views::SCREEN_SUPERSAMPLE,
             screens_on_integrated_gpu: false,
             browser_displays: false,
@@ -284,6 +287,8 @@ fn parse(map: &Map<String, Value>) -> AppSettings {
         roll_steering: as_bool(map, "rollSteering", defaults.roll_steering),
         cabin_scene: as_f64(map, "cabinScene", defaults.cabin_scene as f64).clamp(0.0, 11.0) as u8,
         cabin_brightness: as_f64(map, "cabinBrightness", defaults.cabin_brightness).clamp(0.0, 1.0),
+        // The slider stores percent (settings_table.json range 20..100).
+        efb_brightness: (as_f64(map, "efbBrightness", defaults.efb_brightness * 100.0) / 100.0).clamp(0.2, 1.0),
         display_scale: as_f64(map, "displayScale", defaults.display_scale).clamp(1.0, 2.0),
         screens_on_integrated_gpu: map.get("displayGpu").and_then(Value::as_str) == Some("integrated"),
         browser_displays: as_bool(map, "browserDisplays", defaults.browser_displays),
